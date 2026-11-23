@@ -10,7 +10,7 @@ on:
       ref:
         description: "Branch, tag, or SHA to build"
         required: true
-        default: feat/theme-picker
+        default: main
 
 jobs:
   build_and_push:

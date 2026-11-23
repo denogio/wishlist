@@ -6,6 +6,8 @@ import { getItemInclusions } from "./items";
 import type { Prisma } from "$lib/generated/prisma/client";
 import { getConfig } from "./config";
 import { itemSorter } from "$lib/comparators";
+import { error } from "@sveltejs/kit";
+import { getFormatter } from "./i18n";
 
 export interface GetItemsOptions {
     filter: string | null;
@@ -15,6 +17,7 @@ export interface GetItemsOptions {
     listOwnerId: string;
     listManagers?: Set<string>;
     loggedInUserId: string | null;
+    isSelfClaimable?: boolean;
 }
 
 export interface ListProperties {
@@ -237,7 +240,8 @@ export const getItems = async (listId: string, options: GetItemsOptions) => {
                 sort: options.sort,
                 dir: options.sortDir,
                 userId: options.loggedInUserId,
-                listOwnerId: options.listOwnerId
+                listOwnerId: options.listOwnerId,
+                isSelfClaimable: options.isSelfClaimable
             })
         );
 };
@@ -261,18 +265,46 @@ const availableListSelection: Prisma.ListFindManyArgs["select"] = {
 
 /**
  * Returns all lists that are owned by ownerId that can be accessed by loggedInUserId.
- * Accessed in this context means the logged in user is either in the same group as the list
- * or the list is public. In both scenarios, suggestions must be enabled for the group
+ * Accessed in this context means the logged in user is either in the same group as the list,
+ * the list is public, or is a manager of the list. In the first two scenarios,
+ * suggestions must be enabled for the group.
  */
 export const getAvailableLists = async (ownerId: string, loggedInUserId: string) => {
     if (ownerId === loggedInUserId) {
-        return await client.list.findMany({
+        // TODO: also add managed lists here
+        const usersLists = await client.list.findMany({
             select: availableListSelection,
             where: {
                 ownerId
             }
         });
+        const managedLists = await client.list.findMany({
+            select: availableListSelection,
+            where: {
+                managers: {
+                    some: {
+                        userId: ownerId
+                    }
+                }
+            }
+        });
+        return {
+            usersLists,
+            managedLists
+        };
     }
+
+    const managedLists = await client.list.findMany({
+        select: availableListSelection,
+        where: {
+            ownerId,
+            managers: {
+                some: {
+                    userId: loggedInUserId
+                }
+            }
+        }
+    });
 
     const overlappingGroups = await Promise.all([
         client.userGroupMembership.findMany({
@@ -318,15 +350,20 @@ export const getAvailableLists = async (ownerId: string, loggedInUserId: string)
         }
     });
 
-    const listsAvailable = [];
+    const distinctLists: Set<string> = new Set(managedLists.map(({ id }) => id));
+    const listsAvailable = [...managedLists];
     for (const list of [...ownersListsInCommonGroups, ...ownersPublicLists]) {
         const groupConfig = await getConfig(list.group.id);
-        if (groupConfig.suggestions.enable) {
+        if (groupConfig.suggestions.enable && !distinctLists.has(list.id)) {
             listsAvailable.push(list);
+            distinctLists.add(list.id);
         }
     }
 
-    return listsAvailable;
+    return {
+        usersLists: listsAvailable,
+        managedLists: []
+    };
 };
 
 export const getNextDisplayOrderForLists = async (listIds: string[], mostWanted = false) => {
@@ -360,5 +397,22 @@ export const getNextDisplayOrderForLists = async (listIds: string[], mostWanted 
             },
             {} as Record<string, number>
         );
+    }
+};
+
+type ListForManageCheck = {
+    owner: {
+        id: string;
+    };
+    managers: {
+        userId: string;
+    }[];
+};
+export const verifyUserCanManageList = async (userId: string, list: ListForManageCheck) => {
+    const $t = await getFormatter();
+
+    const managerIds = new Set(list.managers.map(({ userId }) => userId));
+    if (list.owner.id !== userId && !managerIds.has(userId)) {
+        error(403, $t("errors.not-authorized"));
     }
 };

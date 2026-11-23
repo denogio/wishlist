@@ -39,7 +39,7 @@ jobs:
         id: tags
         uses: docker/metadata-action@v6
         with:
-          images: cmintey/wishlist, ghcr.io/cmintey/wishlist
+          images: ghcr.io/${{ github.repository }}
           tags: |
             type=edge,branch=main
             type=ref,event=tag
